@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Virtual On Mechanics Prototype</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; font-family: 'Courier New', Courier, monospace; }
+        canvas { display: block; }
+        
+        /* HUD Overlay */
+        #hud {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+
+        .bar-container {
+            width: 300px;
+            height: 20px;
+            background: rgba(0, 50, 0, 0.5);
+            border: 2px solid #0f0;
+            margin: 20px;
+            position: relative;
+        }
+
+        .hp-bar {
+            height: 100%;
+            background-color: #0f0;
+            width: 100%;
+            transition: width 0.1s linear;
+        }
+
+        .label {
+            position: absolute;
+            top: -20px;
+            left: 0;
+            color: #0f0;
+            font-weight: bold;
+            text-shadow: 0 0 5px #0f0;
+        }
+
+        #enemy-container { align-self: flex-end; }
+        #enemy-bar { background-color: #f00; }
+        #enemy-container .label { color: #f00; text-shadow: 0 0 5px #f00; right: 0; left: auto; }
+        #enemy-container .bar-container { border-color: #f00; }
+
+        /* Lock-on Sight */
+        #lock-on {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 80px;
+            height: 80px;
+            border: 2px solid #0f0;
+            border-radius: 50%;
+            transform: translate(-50%, -50%);
+            transition: all 0.1s;
+            box-shadow: 0 0 10px #0f0;
+            opacity: 0.8;
+        }
+
+        #lock-on.locked {
+            border-color: #f00;
+            box-shadow: 0 0 15px #f00;
+            width: 60px;
+            height: 60px;
+            border-width: 4px;
+        }
+        
+        #lock-on::after {
+            content: '';
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 4px;
+            height: 4px;
+            background: rgba(255,255,255,0.8);
+            transform: translate(-50%, -50%);
+        }
+
+        #msg {
+            position: absolute;
+            top: 40%;
+            width: 100%;
+            text-align: center;
+            color: white;
+            font-size: 48px;
+            font-weight: bold;
+            text-shadow: 0 0 20px blue;
+            display: none;
+            pointer-events: none;
+        }
+
+        /* 操作説明パネル */
+        #controls-panel {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            color: #0f0;
+            font-size: 14px;
+            background: rgba(0, 20, 0, 0.8);
+            padding: 15px;
+            border: 2px solid #0f0;
+            border-radius: 5px;
+            box-shadow: 0 0 10px rgba(0, 255, 0, 0.3);
+            pointer-events: none; /* クリックを透過 */
+            font-family: 'Consolas', 'Monaco', monospace;
+            line-height: 1.6;
+        }
+
+        #controls-panel h3 {
+            margin: 0 0 10px 0;
+            border-bottom: 1px solid #0f0;
+            padding-bottom: 5px;
+            font-size: 16px;
+            text-align: center;
+        }
+
+        .key {
+            display: inline-block;
+            background: rgba(0, 255, 0, 0.2);
+            border: 1px solid #0f0;
+            padding: 2px 6px;
+            border-radius: 3px;
+            margin-right: 5px;
+            font-weight: bold;
+            color: #fff;
+        }
+        
+        .row {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 4px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="hud">
+    <div class="bar-container">
+        <div class="label">PLAYER (TEMJIN-TYPE)</div>
+        <div id="player-hp" class="hp-bar"></div>
+    </div>
+    
+    <div id="lock-on"></div>
+    <div id="msg">GET READY</div>
+    
+    <div class="bar-container" id="enemy-container">
+        <div class="label">ENEMY (RAIDEN-TYPE)</div>
+        <div id="enemy-hp" class="hp-bar" style="background-color: #f00;"></div>
+    </div>
+</div>
+
+<!-- 操作説明パネル -->
+<div id="controls-panel">
+    <h3>SYSTEM CONTROLS</h3>
+    <div class="row"><div><span class="key">W</span><span class="key">S</span></div> <div>前後移動 (Move)</div></div>
+    <div class="row"><div><span class="key">A</span><span class="key">D</span></div> <div>左右スライド (Slide)</div></div>
+    <div class="row"><div><span class="key">←</span><span class="key">→</span></div> <div>旋回 (Turn)</div></div>
+    <div class="row"><div><span class="key">SHIFT</span> + 移動</div> <div>ダッシュ (Dash)</div></div>
+    <div class="row"><div><span class="key">SPACE</span></div> <div>ショット (Shot)</div></div>
+</div>
+
+<!-- Three.js Library -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<script>
+    // --- 1. 初期設定 (Setup) ---
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x000510); // 深い宇宙色
+    scene.fog = new THREE.Fog(0x000510, 20, 100);
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // --- 2. 資産生成 (Assets) ---
+    
+    // 床 (Grid) - 電脳空間らしさ
+    const gridHelper = new THREE.GridHelper(200, 100, 0x00ffcc, 0x003344);
+    scene.add(gridHelper);
+    
+    // 地面（当たり判定用、透明）
+    const planeGeometry = new THREE.PlaneGeometry(200, 200);
+    const planeMaterial = new THREE.MeshBasicMaterial({ visible: false });
+    const ground = new THREE.Mesh(planeGeometry, planeMaterial);
+    ground.rotation.x = -Math.PI / 2;
+    scene.add(ground);
+
+    // 光源
+    const ambientLight = new THREE.AmbientLight(0x404040);
+    scene.add(ambientLight);
+    const dirLight = new THREE.DirectionalLight(0xffffff, 1);
+    dirLight.position.set(10, 20, 10);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // --- 3. クラス定義 (Game Logic) ---
+
+    // 弾丸クラス
+    class Bullet {
+        constructor(position, direction, isPlayer, target = null) {
+            this.mesh = new THREE.Mesh(
+                new THREE.SphereGeometry(0.3, 8, 8),
+                new THREE.MeshBasicMaterial({ color: isPlayer ? 0x00ffff : 0xffaa00 })
+            );
+            this.mesh.position.copy(position);
+            this.velocity = direction.clone().multiplyScalar(isPlayer ? 1.5 : 0.8); // 弾速
+            this.isPlayer = isPlayer;
+            this.alive = true;
+            this.lifeTime = 100; // フレーム数
+            this.target = target;
+            
+            // 簡易ホーミング係数 (Virtual On特有の誘導)
+            this.homingStrength = isPlayer ? 0.03 : 0.005; 
+
+            scene.add(this.mesh);
+        }
+
+        update() {
+            if (!this.alive) return;
+
+            // ホーミング計算 (Vector Homing)
+            if (this.target && this.target.hp > 0) {
+                const targetPos = this.target.mesh.position.clone().add(new THREE.Vector3(0, 1, 0));
+                const directionToTarget = targetPos.sub(this.mesh.position).normalize();
+                // 現在の進行方向をターゲット方向に少し混ぜる
+                this.velocity.add(directionToTarget.multiplyScalar(this.homingStrength));
+                // 速度を一定に保つ（正規化して元のスピードを掛ける）
+                const speed = this.isPlayer ? 1.5 : 0.8;
+                this.velocity.normalize().multiplyScalar(speed);
+            }
+
+            this.mesh.position.add(this.velocity);
+            this.lifeTime--;
+
+            if (this.lifeTime <= 0 || this.mesh.position.y < 0) {
+                this.kill();
+            }
+        }
+
+        kill() {
+            this.alive = false;
+            scene.remove(this.mesh);
+        }
+    }
+
+    // 機体ベースクラス
+    class Mech {
+        constructor(color, x, z) {
+            this.hp = 100;
+            this.maxHp = 100;
+            
+            // 機体モデル（箱の組み合わせ）
+            this.mesh = new THREE.Group();
+            
+            // Body
+            const bodyGeo = new THREE.BoxGeometry(1.5, 2.5, 1);
+            const bodyMat = new THREE.MeshPhongMaterial({ color: color, flatShading: true });
+            this.body = new THREE.Mesh(bodyGeo, bodyMat);
+            this.body.position.y = 1.25;
+            this.body.castShadow = true;
+            this.mesh.add(this.body);
+
+            // Head
+            const headGeo = new THREE.BoxGeometry(0.8, 0.8, 0.8);
+            const headMat = new THREE.MeshPhongMaterial({ color: 0xffffff });
+            this.head = new THREE.Mesh(headGeo, headMat);
+            this.head.position.y = 2.8;
+            this.mesh.add(this.head);
+
+            // Backpack (V-Converter)
+            const packGeo = new THREE.BoxGeometry(1, 1.5, 0.5);
+            const packMat = new THREE.MeshLambertMaterial({ color: 0x333333, emissive: color, emissiveIntensity: 0.5 });
+            this.pack = new THREE.Mesh(packGeo, packMat);
+            this.pack.position.set(0, 1.8, -0.6);
+            this.mesh.add(this.pack);
+
+            this.mesh.position.set(x, 0, z);
+            scene.add(this.mesh);
+
+            // 物理・移動用ステータス
+            this.velocity = new THREE.Vector3(0, 0, 0);
+            this.friction = 0.85; // 減衰係数（キビキビ止まるため強めに）
+            this.speed = 0.5;
+            this.dashSpeed = 1.8;
+            this.isDashing = false;
+            this.dashTime = 0;
+            this.cooldown = 0;
+        }
+
+        damage(amount) {
+            this.hp -= amount;
+            // Hit effect (flash)
+            this.body.material.emissive.setHex(0xffffff);
+            setTimeout(() => {
+                this.body.material.emissive.setHex(0x000000);
+            }, 50);
+            
+            if (this.hp < 0) this.hp = 0;
+        }
+    }
+
+    // プレイヤー継承
+    class Player extends Mech {
+        constructor() {
+            super(0x0088ff, 0, 10); // Blue
+        }
+
+        update(input, enemy) {
+            // 1. 旋回制御 (Rotation)
+            // アーケードライクな「旋回速度」の実装
+            const turnSpeed = 0.05;
+            if (input.left) this.mesh.rotation.y += turnSpeed;
+            if (input.right) this.mesh.rotation.y -= turnSpeed;
+
+            // 2. 移動ベクトルの計算 (Movement Vector)
+            // 「入力方向」を「現在の体の向き」に合わせて変換する
+            let moveDir = new THREE.Vector3(0, 0, 0);
+            
+            if (input.w) moveDir.z -= 1; // 前
+            if (input.s) moveDir.z += 1; // 後
+            if (input.a) moveDir.x -= 1; // 左スライド
+            if (input.d) moveDir.x += 1; // 右スライド
+
+            // ダッシュ判定 (Dash Logic)
+            if (input.shift && !this.isDashing && moveDir.length() > 0 && this.dashTime <= 0) {
+                this.isDashing = true;
+                this.dashTime = 30; // ダッシュ持続フレーム
+            }
+
+            if (this.isDashing) {
+                // ダッシュ中は方向転換不可（慣性の法則）
+                this.dashTime--;
+                if (this.dashTime <= 0) {
+                    this.isDashing = false;
+                    this.velocity.multiplyScalar(0.5); // ダッシュ終わり硬直
+                }
+                // ダッシュ中は入力無視して現在のVelocity維持だが、ここでは簡易的に加速のみ
+            }
+
+            if (moveDir.length() > 0) {
+                moveDir.normalize();
+                // 座標変換：ローカル座標(WASD) → ワールド座標
+                moveDir.applyAxisAngle(new THREE.Vector3(0, 1, 0), this.mesh.rotation.y);
+                
+                const currentSpeed = this.isDashing ? this.dashSpeed : this.speed;
+                
+                // ベクタ加算 (瞬時に加速するアーケード挙動)
+                this.velocity.x += moveDir.x * 0.2 * (this.isDashing ? 2 : 1);
+                this.velocity.z += moveDir.z * 0.2 * (this.isDashing ? 2 : 1);
+            }
+
+            // 速度制限と摩擦
+            this.velocity.multiplyScalar(this.friction);
+            
+            // 座標更新
+            this.mesh.position.add(this.velocity);
+
+            // エリア制限
+            this.mesh.position.clamp(new THREE.Vector3(-90, 0, -90), new THREE.Vector3(90, 0, 90));
+
+            // カメラ追従 (Third Person)
+            const relativeOffset = new THREE.Vector3(0, 6, 12); // 背後・上
+            const cameraOffset = relativeOffset.applyMatrix4(this.mesh.matrixWorld);
+            
+            // カメラは滑らかに追従（Lerp）
+            camera.position.lerp(cameraOffset, 0.2);
+            camera.lookAt(this.mesh.position.clone().add(new THREE.Vector3(0, 2, 0)));
+
+            // 3. 攻撃 (Shooting)
+            if (this.cooldown > 0) this.cooldown--;
+            if (input.space && this.cooldown <= 0) {
+                // ロックオン判定: 敵が前方60度以内にいるか
+                // ベクトル内積を使用
+                const playerForward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), this.mesh.rotation.y);
+                const toEnemy = enemy.mesh.position.clone().sub(this.mesh.position).normalize();
+                const angle = playerForward.angleTo(toEnemy);
+                const isLocked = angle < Math.PI / 4; // 45度以内ならロック
+
+                bullets.push(new Bullet(
+                    this.mesh.position.clone().add(new THREE.Vector3(0, 2, 0)), // 発射位置
+                    playerForward, 
+                    true,
+                    isLocked ? enemy : null // ロックしていればターゲットを渡す
+                ));
+                this.cooldown = 15; // 連射速度
+            }
+        }
+    }
+
+    // 敵AIクラス
+    class Enemy extends Mech {
+        constructor() {
+            super(0xff3333, 0, -20); // Red
+            this.state = 'IDLE';
+            this.timer = 0;
+            this.target = null;
+        }
+
+        updateAI(targetPlayer) {
+            if (this.hp <= 0) {
+                this.mesh.visible = false;
+                return;
+            }
+
+            this.target = targetPlayer;
+            this.timer++;
+
+            // 簡易ステートマシン
+            if (this.timer > 60) {
+                // 1秒ごとに行動決定
+                const rand = Math.random();
+                if (rand < 0.4) this.state = 'MOVE_RANDOM';
+                else if (rand < 0.7) this.state = 'ATTACK';
+                else this.state = 'IDLE';
+                this.timer = 0;
+            }
+
+            // 常にプレイヤーの方を向く (Auto Turn)
+            const targetPos = targetPlayer.mesh.position.clone();
+            this.mesh.lookAt(targetPos.x, this.mesh.position.y, targetPos.z);
+
+            if (this.state === 'MOVE_RANDOM') {
+                // スライド移動
+                const moveVec = new THREE.Vector3(Math.sin(Date.now() * 0.005), 0, Math.cos(Date.now() * 0.003));
+                this.mesh.position.add(moveVec.multiplyScalar(0.2));
+            } else if (this.state === 'ATTACK') {
+                if (this.cooldown <= 0) {
+                    const forward = new THREE.Vector3(0, 0, 1).applyQuaternion(this.mesh.quaternion);
+                    bullets.push(new Bullet(
+                        this.mesh.position.clone().add(new THREE.Vector3(0, 2, 0)),
+                        forward,
+                        false,
+                        targetPlayer // 敵は常にこちらをロックしている
+                    ));
+                    this.cooldown = 40;
+                }
+            }
+
+            if (this.cooldown > 0) this.cooldown--;
+
+            // エリア制限
+            this.mesh.position.clamp(new THREE.Vector3(-90, 0, -90), new THREE.Vector3(90, 0, 90));
+        }
+    }
+
+    // --- 4. ゲーム変数 & 入力管理 ---
+    
+    const player = new Player();
+    const enemy = new Enemy();
+    let bullets = [];
+
+    const keys = { w: false, s: false, a: false, d: false, left: false, right: false, space: false, shift: false };
+
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'w' || e.key === 'W') keys.w = true;
+        if (e.key === 's' || e.key === 'S') keys.s = true;
+        if (e.key === 'a' || e.key === 'A') keys.a = true;
+        if (e.key === 'd' || e.key === 'D') keys.d = true;
+        if (e.key === 'ArrowLeft') keys.left = true;
+        if (e.key === 'ArrowRight') keys.right = true;
+        if (e.key === ' ') keys.space = true;
+        if (e.key === 'Shift') keys.shift = true;
+    });
+
+    window.addEventListener('keyup', (e) => {
+        if (e.key === 'w' || e.key === 'W') keys.w = false;
+        if (e.key === 's' || e.key === 'S') keys.s = false;
+        if (e.key === 'a' || e.key === 'A') keys.a = false;
+        if (e.key === 'd' || e.key === 'D') keys.d = false;
+        if (e.key === 'ArrowLeft') keys.left = false;
+        if (e.key === 'ArrowRight') keys.right = false;
+        if (e.key === ' ') keys.space = false;
+        if (e.key === 'Shift') keys.shift = false;
+    });
+
+    // --- 5. メインループ (Game Loop) ---
+
+    function checkCollisions() {
+        // Bullet vs Mechs
+        for (let i = bullets.length - 1; i >= 0; i--) {
+            const b = bullets[i];
+            
+            // Player Hit
+            if (!b.isPlayer && b.mesh.position.distanceTo(player.mesh.position) < 2.0) {
+                player.damage(10);
+                b.kill();
+                bullets.splice(i, 1);
+                continue;
+            }
+
+            // Enemy Hit
+            if (b.isPlayer && b.mesh.position.distanceTo(enemy.mesh.position) < 2.0) {
+                if (enemy.hp > 0) {
+                    enemy.damage(5);
+                    b.kill();
+                    bullets.splice(i, 1);
+                }
+                continue;
+            }
+        }
+    }
+
+    function updateHUD() {
+        // HP Bars
+        document.getElementById('player-hp').style.width = player.hp + '%';
+        document.getElementById('enemy-hp').style.width = enemy.hp + '%';
+
+        // Lock-on Logic for UI
+        // プレイヤーから敵へのベクトル
+        if (enemy.hp <= 0) {
+            document.getElementById('lock-on').style.display = 'none';
+        } else {
+             document.getElementById('lock-on').style.display = 'block';
+        }
+
+        const playerForward = new THREE.Vector3(0, 0, -1).applyAxisAngle(new THREE.Vector3(0, 1, 0), player.mesh.rotation.y);
+        const toEnemy = enemy.mesh.position.clone().sub(player.mesh.position).normalize();
+        const angle = playerForward.angleTo(toEnemy);
+        const lockOnEl = document.getElementById('lock-on');
+        
+        // 敵のスクリーン座標を取得してサイトを移動
+        if (angle < Math.PI / 3 && enemy.hp > 0) { // 60度以内
+            lockOnEl.classList.add('locked');
+            
+            // 敵の位置にサイトを少し寄せる演出（スクリーン座標変換）
+            const enemyPos = enemy.mesh.position.clone().add(new THREE.Vector3(0, 1.5, 0));
+            enemyPos.project(camera);
+            
+            // 画面中心(0,0)からのオフセット
+            const x = (enemyPos.x * .5 + .5) * window.innerWidth;
+            const y = (-(enemyPos.y * .5) + .5) * window.innerHeight;
+            
+            // 画面内にある場合のみ追従
+            if (Math.abs(enemyPos.x) < 0.9 && Math.abs(enemyPos.y) < 0.9 && enemyPos.z < 1) {
+                 lockOnEl.style.left = x + 'px';
+                 lockOnEl.style.top = y + 'px';
+            } else {
+                 // 画面外だがロック範囲内
+                 lockOnEl.style.left = '50%';
+                 lockOnEl.style.top = '50%';
+            }
+
+        } else {
+            lockOnEl.classList.remove('locked');
+            lockOnEl.style.left = '50%';
+            lockOnEl.style.top = '50%';
+        }
+
+        // Win/Lose
+        const msg = document.getElementById('msg');
+        if (player.hp <= 0) {
+            msg.innerText = "LOSE...";
+            msg.style.display = "block";
+            msg.style.color = "red";
+            player.velocity.set(0,0,0);
+        } else if (enemy.hp <= 0) {
+            msg.innerText = "WINNER!";
+            msg.style.display = "block";
+            msg.style.color = "cyan";
+        }
+    }
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        if (player.hp > 0 && enemy.hp > 0) {
+            player.update(keys, enemy);
+            enemy.updateAI(player);
+            
+            // Bullets update
+            for (let i = bullets.length - 1; i >= 0; i--) {
+                bullets[i].update();
+                if (!bullets[i].alive) {
+                    bullets.splice(i, 1);
+                }
+            }
+
+            checkCollisions();
+        }
+
+        updateHUD();
+        renderer.render(scene, camera);
+    }
+
+    // Start
+    animate();
+
+    // Resize Handler
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+</script>
+</body>
+</html>
